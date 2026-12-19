@@ -2,6 +2,17 @@
 
 Analyze a public GitHub repository, inspect selected source files and ask questions with line citations. The React build is included. The backend never runs repository code.
 
+## Full-page repository chat
+
+Open a repository to start a conversation. Use the sidebar to switch chats, review the overview or browse files. On mobile, open the menu in the top left.
+
+- Press Enter to send or Shift+Enter for a new line. Answers appear as they stream. Stop and Retry are available for interrupted requests.
+- Ask in English or Hinglish. Try “Ye project kya karta hai?” or “Where does the application start?”
+- Click a citation to see the highlighted lines in the indexed file. Select Back to chat to continue.
+- If the provider returns no text, RepoMind can retry without streaming. When AI is unavailable, it labels local answers and explains the problem.
+
+See [chat setup and troubleshooting](CHAT-UPDATE.md) for API key, rate limit and deployment checks.
+
 ## Windows quick start
 
 1. Extract the entire ZIP to a writable folder. Use 64-bit Python 3.12 with pip and internet access.
@@ -71,12 +82,6 @@ Selected files, questions and answers are stored locally in SQLite. With AI enab
 
 ## What changed
 
-Based on rathorepriyansh01/repoMind at 5756028. The original included duplicate backend/backend and backend/frontend trees, a stale embedding import, test scripts with import-time network access, and a build command that launched the Vite server. This archive is a complete replacement working tree. Extract separately to avoid carrying over conflicting folders or credentials. It contains no Git history.
+The chat update builds on commit 85ce0b0. The React source and the compiled interface in backend/web are included together. The backend supports streamed and JSON responses, follow-up questions and local source answers.
 
-- backend/app/config.py, main.py, db.py and routers handle environment aliases, boot, health checks, API compatibility and the included web build.
-- backend/app/services contains fetching, report generation, chunking, lazy CPU embedding, SQLite FTS and cosine retrieval, commit caching and chat.
-- backend/tests covers API behavior, source filtering, ranking and simulated provider responses.
-- frontend/src/App.jsx, api.js and styles.css implement bounded polling, safe structured rendering, chat history, source browsing and mobile layouts.
-- backend/web contains the compiled frontend. Dependency notices are in THIRD_PARTY_NOTICES.txt.
-
-Verification used Python 3.12 on Linux and Chromium. Live GitHub and local BGE retrieval were exercised. Groq was simulated. Windows and Render were not run.
+All 45 backend tests passed. Chromium checks covered desktop and mobile layouts, chat history, source navigation and recovery from a simulated server error. Groq responses were simulated. Live Groq, Windows and Render still need environment-specific verification.

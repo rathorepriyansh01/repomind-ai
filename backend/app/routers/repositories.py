@@ -1,3 +1,4 @@
+import logging
 import json
 
 from fastapi import APIRouter, HTTPException, Request
@@ -20,6 +21,7 @@ from app.services.store import (
     list_repositories,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -136,31 +138,44 @@ async def chat(repository_id: str, req: ChatRequest, request: Request):
     settings = get_settings()
     limiter.check(f"chat:{client_ip(request)}", settings.chat_rate_limit, settings.chat_rate_window_seconds)
     repo = _repo_or_404(await get_repository(repository_id))
-    if req.stream:
-        prepared = await prepare_chat(repo, req.question, req.chat_id)
-        provider = LLMProvider()
+    if not req.stream:
+        return await answer_question(repo, req.question, req.chat_id)
 
-        async def events():
-            if not settings.llm_configured or not prepared["chunks"]:
-                answer, uncertainty = fallback_answer(prepared["chunks"], req.question)
-                await add_message(prepared["chat_id"], "assistant", answer, prepared["citations"], uncertainty)
-                yield f"data: {json.dumps({'mode': 'fallback', 'delta': answer})}\n\n"
-                yield f"data: {json.dumps({'done': True, 'chat_id': prepared['chat_id'], 'citations': prepared['citations'], 'uncertainty': uncertainty, 'mode': 'fallback'})}\n\n"
-                return
-            pieces: list[str] = []
-            async for delta in provider.stream(prepared["messages"]):
-                pieces.append(delta)
-                yield f"data: {json.dumps({'delta': delta})}\n\n"
+    async def events():
+        def frame(**data):
+            return "data: " + json.dumps(data) + "\n\n"
+        yield frame(stage="Searching indexed files…")
+        try:
+            prepared = await prepare_chat(repo, req.question, req.chat_id)
+            provider = LLMProvider()
+            session = prepared["chat_id"]
+            yield frame(chat_id=session, stage="Preparing answer…")
+            pieces = []
+            if settings.llm_configured and prepared["chunks"]:
+                async for delta in provider.stream(prepared["messages"]):
+                    pieces.append(delta)
+                    yield frame(delta=delta)
             answer = "".join(pieces).strip()
-            if not answer:
-                answer, uncertainty = fallback_answer(prepared["chunks"], req.question)
-                await add_message(prepared["chat_id"], "assistant", answer, prepared["citations"], uncertainty)
-                yield f"data: {json.dumps({'mode': 'fallback', 'delta': answer})}\n\n"
-                yield f"data: {json.dumps({'done': True, 'chat_id': prepared['chat_id'], 'citations': prepared['citations'], 'uncertainty': uncertainty, 'mode': 'fallback'})}\n\n"
-                return
-            uncertainty = None
-            await add_message(prepared["chat_id"], "assistant", answer, prepared["citations"], uncertainty)
-            yield f"data: {json.dumps({'done': True, 'chat_id': prepared['chat_id'], 'citations': prepared['citations'], 'uncertainty': uncertainty, 'mode': 'llm'})}\n\n"
+            if not answer and prepared["chunks"] and settings.llm_configured and provider.issue in {
+                "", "AI stream closed early. Retry for a complete response."
+            }:
+                yield frame(stage="Trying a non-streaming answer…")
+                provider.issue = ""
+                answer = await provider.complete(prepared["messages"]) or ""
+                if answer:
+                    yield frame(delta=answer)
+            mode = "llm" if answer else "fallback"
+            if answer:
+                uncertainty = provider.issue or None
+            else:
+                answer, uncertainty = fallback_answer(prepared, req.question, provider)
+                yield frame(delta=answer)
+            await add_message(session, "assistant", answer, prepared["citations"], uncertainty)
+            yield frame(done=True, chat_id=session, citations=prepared["citations"],
+                        uncertainty=uncertainty, mode=mode, retrieval_mode=prepared["retrieval_mode"])
+        except Exception:
+            logger.exception("Chat stream failed")
+            yield frame(error="Unable to finish the answer. Retry or reindex this repository.")
 
-        return StreamingResponse(events(), media_type="text/event-stream")
-    return await answer_question(repo, req.question, req.chat_id)
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control":"no-cache, no-transform","X-Accel-Buffering":"no"})

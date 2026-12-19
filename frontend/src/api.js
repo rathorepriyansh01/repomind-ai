@@ -44,9 +44,9 @@ export async function analyze(url, force, progress, signal) {
     try {
       job = await api("/jobs/" + job_id, null, signal);
       failures = 0;
-    } catch(error) {
-      if(signal.aborted || ++failures > 3) throw error;
-      job = {progress: "Reconnecting to the analysis server…"};
+    } catch (error) {
+      if (signal.aborted || ++failures > 3) throw error;
+      job = { progress: "Reconnecting to the analysis server…" };
     }
     if (job.status === "failed")
       throw new Error(job.error || "Analysis failed.");
@@ -69,4 +69,72 @@ export async function analyze(url, force, progress, signal) {
   throw new Error(
     "Analysis is still running. Check recent repositories in a few minutes.",
   );
+}
+
+export async function streamAnswer(path, body, signal, receive) {
+  const timer = new AbortController();
+  const deadline = setTimeout(() => timer.abort(), 75000);
+  try {
+    const result = await fetch(API + "/api/v1" + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      signal: AbortSignal.any([signal, timer.signal]),
+      body: JSON.stringify({ ...body, stream: true }),
+    });
+    if (!result.ok) {
+      const payload = await result.json().catch(() => ({}));
+      const detail = payload.detail;
+      throw new Error(
+        typeof detail === "string"
+          ? detail
+          : detail?.[0]?.msg ||
+              "Server error (" + result.status + "). Please retry.",
+      );
+    }
+    if (!result.headers.get("content-type")?.includes("text/event-stream")) {
+      const item = await result.json();
+      if (!item.answer)
+        throw new Error("The server returned an empty response.");
+      receive({ ...item, delta: item.answer, done: true });
+      return;
+    }
+    const reader = result.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += value || "";
+        const lines = buffer.split(/\r?\n/);
+        buffer = done ? "" : lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const event = JSON.parse(line.slice(5));
+          if (event.error) throw new Error(event.error);
+          receive(event);
+          if (event.done) return;
+        }
+        if (done)
+          throw new Error(
+            "Connection ended early. Retry to get the complete answer.",
+          );
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  } catch (e) {
+    if (timer.signal.aborted)
+      throw new Error(
+        "No complete response in 75 seconds. Retry or check the API server.",
+      );
+    if (e instanceof TypeError && !signal.aborted)
+      throw new Error(
+        "Cannot reach the API. Check your backend and network, then retry.",
+      );
+    throw e;
+  } finally {
+    clearTimeout(deadline);
+  }
 }

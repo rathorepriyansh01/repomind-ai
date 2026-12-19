@@ -134,6 +134,7 @@ async def retrieve(
     repository_id: str,
     question: str,
     limit: int = 6,
+    preferred=(),
 ) -> tuple[list[dict[str, Any]], str]:
     """
     Retrieve the most relevant repository chunks.
@@ -247,7 +248,7 @@ async def retrieve(
 
     try:
 
-        query_vector = await asyncio.to_thread(embed_query, question) if any(r["embedding_json"] for r in rows) else None
+        query_vector = await asyncio.wait_for(asyncio.to_thread(embed_query, question), timeout=12) if any(r["embedding_json"] for r in rows) else None
 
         if query_vector:
 
@@ -304,6 +305,11 @@ async def retrieve(
         )
 
     # --------------------------------------------------
+    for row in rows:
+        if row["file_path"] in preferred and row["start_line"] == 1:
+            combined_scores[row["id"]] = 2.2 - preferred.index(row["file_path"]) * 0.1
+            keyword_scores.setdefault(row["id"], 1.0)
+
     # STEP 6: DETERMINE RETRIEVAL MODE
     # --------------------------------------------------
 
